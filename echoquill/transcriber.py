@@ -10,23 +10,65 @@ import threading
 import numpy as np
 
 
+def _cuda_present() -> bool:
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
+
+
 class Transcriber:
     def __init__(self, model_size: str = "base"):
         self.model_size = model_size
         self._model = None
+        self.device = "auto"   # "cuda" or "cpu" once loaded
         self._lock = threading.Lock()
 
     def load(self):
-        """Load (or reload) the model. Called lazily on first transcription."""
+        """Load (or reload) the model. Called lazily on first transcription.
+        Uses the NVIDIA GPU if one is present AND works; otherwise the CPU.
+        The GPU is proven with a tiny warm-up run, so a missing/unusable GPU
+        never breaks dictation - it just falls back to CPU."""
         from faster_whisper import WhisperModel
         with self._lock:
             if self._model is None:
-                # int8 keeps memory low and speed high on ordinary desktops;
-                # faster-whisper picks GPU automatically if CUDA is available.
+                if self.device != "cpu" and _cuda_present():
+                    try:
+                        m = WhisperModel(
+                            self.model_size, device="cuda", compute_type="int8"
+                        )
+                        segs, _ = m.transcribe(
+                            np.zeros(16000, dtype=np.float32),
+                            vad_filter=False, beam_size=1,
+                        )
+                        list(segs)  # forces the GPU libraries to load now
+                        self._model = m
+                        self.device = "cuda"
+                        return self._model
+                    except Exception:
+                        pass  # GPU missing pieces -> CPU below
                 self._model = WhisperModel(
-                    self.model_size, device="auto", compute_type="int8"
+                    self.model_size, device="cpu", compute_type="int8"
                 )
+                self.device = "cpu"
         return self._model
+
+    def _run(self, fn):
+        """Run fn(model). If the GPU fails mid-use, switch to CPU and retry."""
+        model = self.load()
+        try:
+            with self._lock:
+                return fn(model)
+        except Exception:
+            if self.device != "cuda":
+                raise
+            with self._lock:
+                self._model = None
+                self.device = "cpu"  # stay on CPU for this session
+            model = self.load()
+            with self._lock:
+                return fn(model)
 
     def set_model(self, model_size: str):
         if model_size != self.model_size:
@@ -40,8 +82,7 @@ class Transcriber:
         This is what makes "open chrome" land reliably."""
         if audio is None or len(audio) < 1600:
             return ""
-        model = self.load()
-        with self._lock:
+        def go(model):
             segments, _info = model.transcribe(
                 audio,
                 language="en",
@@ -52,18 +93,20 @@ class Transcriber:
                 condition_on_previous_text=False,
             )
             return " ".join(seg.text.strip() for seg in segments).strip()
+        return self._run(go)
 
     def transcribe(self, audio: np.ndarray, language: str = "auto") -> str:
         if audio is None or len(audio) < 1600:  # <0.1s of audio
             return ""
-        model = self.load()
         lang = None if language in ("", "auto") else language
-        with self._lock:
+
+        def go(model):
             segments, _info = model.transcribe(
-            audio,
-            language=lang,
-            vad_filter=True,           # skip silence for speed
-            beam_size=1,               # greedy = fastest; accuracy comes from model size
-            condition_on_previous_text=False,
+                audio,
+                language=lang,
+                vad_filter=True,           # skip silence for speed
+                beam_size=1,               # greedy = fastest; accuracy comes from model size
+                condition_on_previous_text=False,
             )
             return " ".join(seg.text.strip() for seg in segments).strip()
+        return self._run(go)

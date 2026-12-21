@@ -273,6 +273,9 @@ v2.0.0  (2026-07-06)
 ECHOQUILL FREE
 ============================================================
 
+v1.32.1  (2026-12-19)
+    Dictation fix - EchoQuill now uses an NVIDIA graphics card only if one is installed AND working; otherwise it uses the CPU automatically. Adding or removing a graphics card no longer breaks voice-to-text.
+
 v1.32.0  (2026-10-20)
     Per-app tone is now pick-from-a-list. Settings -> AI Enhancement -> Per-app tone: the two boxes are now dropdowns. The app box lists common programs PLUS whatever you have open right now, and the instruction box offers ready-made tones (Professional, Formal email, Casual, Text-message, Concise, Bullet points, Technical, and more). Both are still editable - type your own if you want. Reminder: per-app tone needs AI Enhancement on, and it matches by program, so browser tabs all count as your browser.
 
